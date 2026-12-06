@@ -66,8 +66,8 @@ export function createWorktree(dir, dest) {
     + 'Instead ask the user to make it a git repository with a first commit (git init, git add -A, git commit), '
     + 'or hand the task over with allow_edits instead of isolate (edits go straight into the folder).';
   if (!hasCommits(root)) throw new Error(`isolate needs at least one commit in ${root}. ${noCopies}`);
-  // git reports the real path; resolve symlinks (e.g. /var -> /private/var) before comparing.
-  const rel = path.relative(root, fs.realpathSync(path.resolve(dir)));
+  // Git knows the subdirectory even when a Windows 8.3 name or symlink was used to enter it.
+  const rel = path.normalize(git(dir, ['rev-parse', '--show-prefix']).replace(/\r?\n$/, ''));
   if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) throw new Error(`Could not place ${dir} inside its repository ${root}.`);
   git(root, ['worktree', 'add', '--detach', dest, 'HEAD']);
   const cwd = path.join(dest, rel);

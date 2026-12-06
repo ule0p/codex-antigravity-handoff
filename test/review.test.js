@@ -52,7 +52,8 @@ test('an edit task lists only the files the agent changed, with the diff', async
   const t = await tasks.delegate({ from: 'antigravity', to: 'codex', cwd: REPO, allow_edits: true, prompt: 'WRITE:README.md=new readme;WRITE:src/new.js=hello;' });
   const d = await tasks.waitFor(t.id, 20);
   assert.equal(d.status, 'done', d.error);
-  assert.ok(d.result.includes(`Files changed by this task (already in ${fs.realpathSync(REPO)})`));
+  const reportedRoot = path.normalize(git('rev-parse', '--show-toplevel').trim());
+  assert.ok(d.result.includes(`Files changed by this task (already in ${reportedRoot})`));
   assert.match(d.result, /README\.md \| 2 \+-/);
   assert.match(d.result, /src\/new\.js \(new file\)/);
   assert.match(d.result, /^-old readme$/m);
