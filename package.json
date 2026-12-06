@@ -1,0 +1,40 @@
+{
+  "name": "codex-antigravity-handoff",
+  "version": "0.1.0",
+  "description": "Bidirectional MCP task handoffs between OpenAI Codex and Google Antigravity with isolated Git worktrees, progress reports, and review before apply.",
+  "type": "module",
+  "bin": {
+    "ca-handoff": "bin/handoff.js",
+    "duet": "bin/duet.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "test": "node --test --disable-warning=ExperimentalWarning test/*.test.js"
+  },
+  "license": "MIT",
+  "private": true,
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "smol-toml": "^1.9.1",
+    "zod": "^4.6.7"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ule0p/codex-antigravity-handoff.git"
+  },
+  "homepage": "https://github.com/ule0p/codex-antigravity-handoff",
+  "bugs": {
+    "url": "https://github.com/ule0p/codex-antigravity-handoff/issues"
+  },
+  "keywords": [
+    "antigravity",
+    "codex",
+    "mcp",
+    "git-worktree",
+    "code-review",
+    "agent-handoff",
+    "windows"
+  ]
+}

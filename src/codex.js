@@ -1,0 +1,263 @@
+// Codex side: run a task in a background runner through `codex app-server`, the
+// interface the Codex app itself uses, so the thread shows up in the Codex app under
+// the project of the task's folder. Falls back to `codex exec` for a Codex CLI
+// without app-server.
+import fs from 'node:fs';
+import path from 'node:path';
+import { codexBin } from './paths.js';
+import { codexCatalog } from './models.js';
+import { hub } from './hub.js';
+import { readCodexConfig } from './codex-config.js';
+import { AppServer, ensureCodexProject } from './codex-appserver.js';
+import { jobDir, workDir, delegatedEnv, runJsonl, tail, beginChanges, finishChanges, watchCancellation, cancelledBeforeStart } from './runner.js';
+
+const NAMES = { antigravity: 'Antigravity', user: 'the user' };
+
+/** How the task is framed for Codex: who sent it, what it may do, what to return. */
+function instructions(task) {
+  const from = NAMES[task.from_agent] || task.from_agent;
+  return [
+    `[duet task ${task.id}] This task was handed to you by ${from} through Codex Antigravity Handoff.`,
+    task.options.allow_edits ? '' : 'This is a read-only task: do not modify any files.',
+    `Your final message is returned to ${from} automatically as the task result, so make it a complete,`,
+    'self-contained report: what you found or did, which files you changed, and anything left open.',
+  ].filter(Boolean).join('\n');
+}
+
+function frame(task) {
+  return [instructions(task), '', task.prompt].join('\n');
+}
+
+/** The thread's name in the Codex app: who asked, and what. */
+export const threadName = (task) => `[${task.from_agent === 'user' ? 'duet' : NAMES[task.from_agent] || task.from_agent}] ${task.title}`.slice(0, 120);
+
+/**
+ * The model for a run. The Codex app can offer models the CLI may not use with
+ * the same login, so if the configured default is not in the CLI's catalog,
+ * fall back to the CLI's first listed model instead of failing.
+ */
+export function pickModel(task) {
+  if (task.options?.model) return task.options.model;
+  if (process.env.DUET_CODEX_MODEL) return process.env.DUET_CODEX_MODEL;
+  const catalog = codexCatalog();
+  if (!catalog?.length) return undefined; // can't tell; let codex use its default
+  const def = readCodexConfig().data?.model;
+  return def && catalog.includes(def) ? undefined : catalog[0];
+}
+
+/** A delegated Codex run must not hand work back through the bridge. */
+function bridgeInstalled() {
+  const cfg = readCodexConfig();
+  return Boolean(cfg.ok && cfg.data.mcp_servers?.duet);
+}
+
+/** Runs inside the detached runner process. */
+export async function runCodexTask(taskId) {
+  const task = hub().getTask(taskId);
+  if (!task) throw new Error(`No task ${taskId}`);
+  const backend = task.options.backend || process.env.DUET_CODEX_BACKEND || 'app-server';
+  if (backend === 'exec') return runCodexExec(task);
+  try {
+    return await runCodexAppServer(task);
+  } catch (e) {
+    if (!e.duetFallback) throw e;
+    hub().updateTask(taskId, { meta: { app_server_error: e.message } });
+    return runCodexExec(task);
+  }
+}
+
+// ---- through codex app-server (the default) -----------------------------------------
+
+async function runCodexAppServer(task) {
+  const h = hub();
+  const taskId = task.id;
+  const dir = jobDir(taskId);
+  const opts = task.options;
+  const model = pickModel(task);
+  const sandbox = opts.allow_edits ? 'workspace-write' : 'read-only';
+  const cwd = workDir(task);
+  if (cancelledBeforeStart(taskId)) return;
+
+  let server;
+  try {
+    server = await AppServer.start(codexBin(), {
+      cwd,
+      env: delegatedEnv(),
+      eventsFile: path.join(dir, 'events.jsonl'),
+      onSpawn: (pid) => h.updateTask(taskId, { meta: { child_pid: pid, runner_pid: process.pid, model: model || 'default', bin: codexBin(), backend: 'app-server' } }),
+    });
+  } catch (e) {
+    server?.close();
+    // A Codex CLI without app-server (or one that will not start it): use codex exec.
+    throw Object.assign(new Error(e.message), { duetFallback: true });
+  }
+
+  const tracker = beginChanges(task);
+  let finalAnswer = '';
+  let lastAgentMessage = '';
+  let failure = '';
+  let steps = 0;
+  let threadId = opts.session_id || null;
+  let turnId = null;
+  let finish;
+  const finished = new Promise((r) => { finish = r; });
+  server.onNotification((m) => {
+    const p = m.params || {};
+    if (m.method === '__exit') { finish({ status: 'failed', error: { message: p.reason } }); return; }
+    if (threadId && p.threadId && p.threadId !== threadId) return;
+    if (m.method === 'item/started') {
+      const labels = { commandExecution: 'Running a command', fileChange: 'Editing files', mcpToolCall: 'Using a tool' };
+      const label = labels[p.item?.type];
+      if (label) h.recordActivity(taskId, steps, label);
+    } else if (m.method === 'item/completed') {
+      steps += 1;
+      const item = p.item || {};
+      if (item.type === 'agentMessage' && item.text) {
+        lastAgentMessage = item.text;
+        if (item.phase === 'final_answer') finalAnswer = item.text;
+      }
+      const labels = { commandExecution: `Command finished (exit ${item.exitCode ?? 'unknown'})`, fileChange: 'File edit finished', mcpToolCall: 'Tool call finished' };
+      h.recordActivity(taskId, steps, item.type === 'agentMessage' && item.phase === 'commentary' ? item.text : labels[item.type]);
+    } else if (m.method === 'error' && !p.willRetry) {
+      failure = p.error?.message || failure;
+    } else if (m.method === 'turn/completed' && (!turnId || p.turn?.id === turnId)) {
+      finish(p.turn || { status: 'completed' });
+    }
+  });
+  let turn;
+  let unwatch;
+  let stopped;
+  try {
+    const config = bridgeInstalled() ? { mcp_servers: { duet: { enabled: false } } } : {};
+    const common = { cwd, sandbox, approvalPolicy: 'never', config, developerInstructions: instructions(task), ...(model ? { model } : {}) };
+    let session, project;
+    if (threadId) {
+      session = await server.request('thread/resume', { ...common, threadId, excludeTurns: true });
+    } else {
+      // Put the thread in the Codex app project of the task's folder (the original
+      // folder for isolated tasks, whose worktree lives elsewhere).
+      project = task.cwd ? await ensureCodexProject(server, task.cwd) : null;
+      session = await server.request('thread/start', { ...common, ...(project ? { projectId: project.id } : {}) });
+      threadId = session.thread.id;
+    }
+    const sessionModel = session.model || session.thread?.model;
+    const effort = opts.effort || session.reasoningEffort || session.thread?.reasoningEffort;
+    h.updateTask(taskId, { external_id: threadId, meta: {
+      ...(project !== undefined ? { codex_project: project } : {}),
+      ...(sessionModel ? { model: sessionModel } : {}), ...(effort ? { effort } : {}),
+    } });
+    if (!opts.session_id) {
+      try { await server.request('thread/name/set', { threadId, name: threadName(task) }, 15000); } catch { /* cosmetic */ }
+    }
+    if (cancelledBeforeStart(taskId)) return;
+    const r = await server.request('turn/start', {
+      threadId,
+      input: [{ type: 'text', text: task.prompt }],
+      ...(opts.effort ? { effort: opts.effort } : {}),
+    });
+    turnId = r.turn?.id || null;
+    if (turnId) {
+      h.updateTask(taskId, { meta: { turn_id: turnId } });
+      unwatch = watchCancellation(taskId, async () => {
+        let timer;
+        try {
+          await server.request('turn/interrupt', { threadId, turnId }, 5000);
+          const ended = await Promise.race([finished, new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Codex did not confirm the end of the turn')), 8000);
+          })]);
+          if (ended.status !== 'interrupted') throw new Error('Codex ended the turn as ' + ended.status);
+        } finally { clearTimeout(timer); finish({ status: 'interrupted' }); }
+      });
+    }
+    turn = await finished;
+  } catch (e) {
+    turn = { status: 'failed', error: { message: e.message } };
+  } finally {
+    stopped = await unwatch?.();
+    // Let a failing server's last stderr lines arrive before it is stopped.
+    if (turn?.status !== 'completed') await new Promise((r) => setTimeout(r, 150));
+    server.close();
+  }
+
+  if (stopped || h.getTask(taskId).status === 'cancelled') return;
+  const result = (finalAnswer || lastAgentMessage).trim();
+  const changes = finishChanges(task, tracker);
+  if (turn.status === 'completed' && !(failure && !result)) {
+    h.updateTask(taskId, { status: 'done', result: (result || '(Codex finished without a final message.)') + changes, meta: { steps } });
+  } else {
+    const err = turn.error?.message || failure || `the Codex turn ended as ${turn.status}`;
+    h.updateTask(taskId, {
+      status: 'failed',
+      result: (result || '') + changes || null,
+      error: [err, server.stderr.trim() && `stderr:\n${tail(server.stderr)}`].filter(Boolean).join('\n\n'),
+      meta: { steps },
+    });
+  }
+}
+
+// ---- through codex exec (fallback) --------------------------------------------------
+
+/** Build the codex exec argv for a task. Exported for tests. */
+export function buildCodexArgs(task, lastFile, model = task.options?.model) {
+  const opts = task.options || {};
+  const sandbox = opts.allow_edits ? 'workspace-write' : 'read-only';
+  const common = ['--json', '--skip-git-repo-check', '-o', lastFile];
+  if (model) common.push('-m', model);
+  if (opts.effort) common.push('-c', `model_reasoning_effort="${opts.effort}"`);
+  // Only override when the entry exists; a bare override would be an invalid server entry.
+  if (bridgeInstalled()) common.push('-c', 'mcp_servers.duet.enabled=false');
+  if (opts.session_id) {
+    return ['exec', 'resume', opts.session_id, ...common, '-c', `sandbox_mode="${sandbox}"`, '-'];
+  }
+  return ['exec', ...common, '-s', sandbox, '-C', workDir(task), '-'];
+}
+
+async function runCodexExec(task) {
+  const h = hub();
+  const taskId = task.id;
+  const dir = jobDir(taskId);
+  const lastFile = path.join(dir, 'last-message.txt');
+  const model = pickModel(task);
+  const isFollowUp = Boolean(task.options.session_id);
+  const tracker = beginChanges(task);
+
+  let lastAgentMessage = '';
+  let failure = '';
+  let steps = 0;
+  if (cancelledBeforeStart(taskId)) return;
+  const { code, stderr, spawnError, stopped } = await runJsonl(codexBin(), buildCodexArgs(task, lastFile, model), {
+    taskId,
+    cwd: workDir(task),
+    env: delegatedEnv(),
+    input: isFollowUp ? task.prompt : frame(task),
+    eventsFile: path.join(dir, 'events.jsonl'),
+    onSpawn: (pid) => h.updateTask(taskId, { meta: { child_pid: pid, runner_pid: process.pid, model: model || 'default', bin: codexBin(), backend: 'exec' } }),
+    onEvent: (ev) => {
+      if (ev.type === 'thread.started' && ev.thread_id) h.updateTask(taskId, { external_id: ev.thread_id });
+      else if (ev.type === 'item.completed') {
+        steps += 1;
+        if (ev.item?.type === 'agent_message' && ev.item.text) lastAgentMessage = ev.item.text;
+        const labels = { command_execution: 'Command finished', file_change: 'File edit finished', mcp_tool_call: 'Tool call finished' };
+        h.recordActivity(taskId, steps, labels[ev.item?.type]);
+      } else if (ev.type === 'turn.failed') failure = ev.error?.message || 'turn failed';
+      else if (ev.type === 'error' && ev.message) failure = ev.message;
+    },
+  });
+
+  if (stopped || h.getTask(taskId).status === 'cancelled') return;
+  let result = '';
+  try { result = fs.readFileSync(lastFile, 'utf8').trim(); } catch { /* no final message file */ }
+  result = result || lastAgentMessage;
+  const changes = finishChanges(task, tracker);
+  if (code === 0 && !failure) {
+    h.updateTask(taskId, { status: 'done', result: (result || '(Codex finished without a final message.)') + changes, meta: { steps, exit_code: code } });
+  } else {
+    const err = spawnError ? `Could not start codex (${codexBin()}): ${spawnError}` : failure;
+    h.updateTask(taskId, {
+      status: 'failed',
+      result: (result || '') + changes || null,
+      error: [err, stderr.trim() && `stderr:\n${tail(stderr)}`].filter(Boolean).join('\n\n') || `codex exited with code ${code}`,
+      meta: { steps, exit_code: code },
+    });
+  }
+}
