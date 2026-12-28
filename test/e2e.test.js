@@ -273,11 +273,11 @@ test('a back-and-forth stops at the round limit until the user agrees to go on',
 });
 
 test('the round limit can be changed, and status shows it', () => {
-  assert.match(cli('rounds'), /stops after 5 rounds/);
+  assert.match(cli('rounds'), /stops after 10 rounds/);
   assert.match(cli('rounds', '8'), /now stops after 8 rounds/);
   assert.match(cli('status'), /Round limit: 8 rounds per conversation/);
   assert.throws(() => execFileSync(process.execPath, [CLI, 'rounds', '0'], { env, encoding: 'utf8', stdio: 'pipe' }), /from 1 to 50/);
-  cli('rounds', '5');
+  cli('rounds', '10');
 });
 
 test('a failing Codex run is reported as failed with its error', async () => {
@@ -368,9 +368,13 @@ test('MCP: each side gets ask_<other>, read-only by default, plus the mailbox', 
   const cx = await mcpClient('codex');
   try {
     const names = (await ag.listTools()).tools.map((t) => t.name).sort();
-    assert.deepEqual(names, ['ask_codex', 'bridge_status', 'codex_models', 'read_inbox', 'send_message', 'set_codex_model', 'task_apply', 'task_cancel', 'task_discard', 'task_followup', 'task_list', 'task_wait']);
+    assert.deepEqual(names, ['ask_codex', 'bridge_status', 'codex_models', 'read_inbox', 'send_message', 'session_info', 'set_codex_model', 'task_apply', 'task_cancel', 'task_discard', 'task_followup', 'task_list', 'task_wait']);
     const cxAsk = (await cx.listTools()).tools.find((t) => t.name === 'ask_antigravity');
     assert.ok(cxAsk.inputSchema.properties.allow_edits);
+    assert.ok(cxAsk.inputSchema.properties.session_id);
+    const invalid = await cx.callTool({ name: 'ask_antigravity', arguments: { session_id: '00000000-0000-4000-8000-000000000000', prompt: 'test', model: 'default' } });
+    assert.ok(invalid.isError);
+    assert.match(textOf(invalid), /original model/);
     assert.equal((await ag.listTools()).tools.find((t) => t.name === 'task_wait').annotations.readOnlyHint, true);
 
     const first = await ag.callTool({ name: 'ask_codex', arguments: { prompt: 'Review src/', cwd: WORK } });
@@ -391,7 +395,7 @@ test('MCP: each side gets ask_<other>, read-only by default, plus the mailbox', 
     const id = textOf(q).match(/Task (t_[0-9a-f]+)/)[1];
     const fuTool = (await cx.listTools()).tools.find((t) => t.name === 'task_followup');
     assert.ok(fuTool.inputSchema.properties.user_approval, 'task_followup can carry the user\'s OK to go past the round limit');
-    assert.match(fuTool.description, /may have 5 rounds/);
+    assert.match(fuTool.description, /may have 10 rounds/);
     const fu = await cx.callTool({ name: 'task_followup', arguments: { task_id: id, prompt: 'I disagree: why?', wait_seconds: 20 } });
     assert.match(textOf(fu), /resumed=true/);
     assert.match(textOf(fu), new RegExp(`Follows up: ${id}`));

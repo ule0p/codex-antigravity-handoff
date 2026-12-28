@@ -2,6 +2,7 @@
 // interface the Codex app itself uses, so the thread shows up in the Codex app under
 // the project of the task's folder. Falls back to `codex exec` for a Codex CLI
 // without app-server.
+import { queueDesktop } from './desktop-queue.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { codexBin } from './paths.js';
@@ -56,11 +57,12 @@ export async function runCodexTask(taskId) {
   const task = hub().getTask(taskId);
   if (!task) throw new Error(`No task ${taskId}`);
   const backend = task.options.backend || process.env.DUET_CODEX_BACKEND || 'app-server';
+  if (task.options.native && backend === 'exec') throw Error('Native resume requires app-server.');
   if (backend === 'exec') return runCodexExec(task);
   try {
     return await runCodexAppServer(task);
   } catch (e) {
-    if (!e.duetFallback) throw e;
+    if (task.options.native || !e.duetFallback) throw e;
     hub().updateTask(taskId, { meta: { app_server_error: e.message } });
     return runCodexExec(task);
   }
@@ -129,10 +131,24 @@ async function runCodexAppServer(task) {
   let stopped;
   try {
     const config = bridgeInstalled() ? { mcp_servers: { duet: { enabled: false } } } : {};
+    if (opts.native) config.model_reasoning_effort = opts.effort;
     const common = { cwd, sandbox, approvalPolicy: 'never', config, developerInstructions: instructions(task), ...(model ? { model } : {}) };
     let session, project;
     if (threadId) {
-      session = await server.request('thread/resume', { ...common, threadId, excludeTurns: true });
+      try {
+        session = await server.request('thread/resume', { ...common, threadId, excludeTurns: true });
+      } catch (err) {
+        if (!opts.native || !/already has an active writer/i.test(err.message)) throw err;
+        // Reads on this connection can contain other messages from the same thread.
+        server.events?.end();
+        server.events = null;
+        try {
+          return await queueDesktop(server, task);
+        } catch (error) {
+          // No replay on an ambiguous submission. Do not report unrelated server stderr as a turn failure.
+          return h.updateTask(taskId, { status: 'failed', error: 'Desktop queue: ' + error.message });
+        }
+      }
     } else {
       // Put the thread in the Codex app project of the task's folder (the original
       // folder for isolated tasks, whose worktree lives elsewhere).
@@ -141,6 +157,10 @@ async function runCodexAppServer(task) {
       threadId = session.thread.id;
     }
     const sessionModel = session.model || session.thread?.model;
+    if (opts.native && (session.thread?.id !== opts.session_id || sessionModel !== opts.model ||
+        (session.reasoningEffort || session.thread?.reasoningEffort) !== opts.effort)) {
+      throw Error('Native thread or settings changed. Stopped before turn/start.');
+    }
     const effort = opts.effort || session.reasoningEffort || session.thread?.reasoningEffort;
     h.updateTask(taskId, { external_id: threadId, meta: {
       ...(project !== undefined ? { codex_project: project } : {}),

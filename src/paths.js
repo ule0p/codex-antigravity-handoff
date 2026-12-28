@@ -75,15 +75,27 @@ export function programArgs(bin, args) {
 // usually the newest; the model catalog depends on the client version, so newest wins.
 function codexAppBins() {
   if (process.env.DUET_CODEX_APP_BIN) return [process.env.DUET_CODEX_APP_BIN];
+  const hint = process.env.DUET_CODEX_DESKTOP_HINT;
+  if (hint && fs.existsSync(hint)) return [hint];
   if (!windows) return [
     '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
     '/Applications/Codex.app/Contents/Resources/codex',
   ];
+  const candidates = [];
+  // The plugin inherits Antigravity's PATH, not the Codex desktop PATH.
+  try {
+    const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const root = execFileSync(ps, ['-NoProfile','-NonInteractive','-Command',
+      '(Get-AppxPackage -Name OpenAI.Codex | Select-Object -First 1).InstallLocation'],
+      {windowsHide:true, timeout:8000, encoding:'utf8', stdio:['ignore','pipe','ignore']}).trim();
+    if (path.isAbsolute(root)) candidates.push(path.join(root,'app','resources','codex.exe'));
+  } catch { /* Windows without the Store package */ }
   const dir = path.join(localAppData(), 'OpenAI', 'Codex', 'bin');
   try {
-    return fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory())
-      .map((d) => path.join(dir, d.name, 'codex.exe'));
-  } catch { return []; }
+    candidates.push(...fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory())
+      .map((d) => path.join(dir, d.name, 'codex.exe')));
+  } catch { /* optional standalone releases */ }
+  return candidates;
 }
 let codexBinCache;
 
@@ -104,7 +116,7 @@ const newer = (a, b) => { for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return 
  */
 export function codexBin() {
   if (process.env.DUET_CODEX_BIN) return process.env.DUET_CODEX_BIN;
-  if (codexBinCache) return codexBinCache;
+  if (codexBinCache && fs.existsSync(codexBinCache)) return codexBinCache;
   const shim = windows && which('codex.cmd');
   const npmCli = shim && path.join(path.dirname(shim), 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
   const candidates = [...new Set([which('codex'), npmCli, path.join(home(), '.local', 'bin', windows ? 'codex.exe' : 'codex'), ...codexAppBins()])]
