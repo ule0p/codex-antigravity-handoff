@@ -273,11 +273,11 @@ test('a back-and-forth stops at the round limit until the user agrees to go on',
 });
 
 test('the round limit can be changed, and status shows it', () => {
-  assert.match(cli('rounds'), /stops after 5 rounds/);
+  assert.match(cli('rounds'), /stops after 10 rounds/);
   assert.match(cli('rounds', '8'), /now stops after 8 rounds/);
   assert.match(cli('status'), /Round limit: 8 rounds per conversation/);
   assert.throws(() => execFileSync(process.execPath, [CLI, 'rounds', '0'], { env, encoding: 'utf8', stdio: 'pipe' }), /from 1 to 50/);
-  cli('rounds', '5');
+  cli('rounds', '10');
 });
 
 test('a failing Codex run is reported as failed with its error', async () => {
@@ -395,7 +395,7 @@ test('MCP: each side gets ask_<other>, read-only by default, plus the mailbox', 
     const id = textOf(q).match(/Task (t_[0-9a-f]+)/)[1];
     const fuTool = (await cx.listTools()).tools.find((t) => t.name === 'task_followup');
     assert.ok(fuTool.inputSchema.properties.user_approval, 'task_followup can carry the user\'s OK to go past the round limit');
-    assert.match(fuTool.description, /may have 5 rounds/);
+    assert.match(fuTool.description, /may have 10 rounds/);
     const fu = await cx.callTool({ name: 'task_followup', arguments: { task_id: id, prompt: 'I disagree: why?', wait_seconds: 20 } });
     assert.match(textOf(fu), /resumed=true/);
     assert.match(textOf(fu), new RegExp(`Follows up: ${id}`));

@@ -9,7 +9,7 @@ import { createWorktree, applyWorktree, removeWorktree } from './git.js';
 
 export const MAX_OPEN_PER_AGENT = 4;
 export const MAX_WAIT_SECONDS = 600;
-export const DEFAULT_MAX_ROUNDS = 5;
+export const DEFAULT_MAX_ROUNDS = 10;
 const PRETTY = { codex: 'Codex', antigravity: 'Antigravity' };
 const NO_HAND_ON = 'This session was itself handed a task through duet, so it cannot hand work on (this prevents loops between the two agents). Do the work yourself and put everything in your final answer.';
 
@@ -287,6 +287,10 @@ export function describe(task, { full = true } = {}) {
     `Title: ${task.title}`,
     `Access: ${task.options.allow_edits ? 'may edit files' : 'read-only'}`,
   ];
+  if (task.meta.desktop_queue) {
+    lines[2] = 'Access: existing desktop permissions. ' + (task.options.allow_edits ? 'Edits requested.' : 'Read-only requested in message.');
+    lines.push('Desktop queue: ' + task.meta.desktop_queue);
+  }
   if (task.cwd) lines.push(`Folder: ${task.cwd}`);
   if (!TERMINAL.has(task.status) && cancelRequested(task.id)) lines.push('Cancellation requested. Use task_wait to confirm the backend has stopped.');
   const wt = task.meta.worktree;

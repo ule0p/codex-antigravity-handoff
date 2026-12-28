@@ -25,7 +25,7 @@ Models (each side remembers the model and thinking level the user chose)
   ca-handoff model --for codex|antigravity <model|default> [--effort E]   Choose them
 
 Round limit (duet stops a back-and-forth after this many rounds, so the user decides)
-  ca-handoff rounds [N]                                    Show or set it (default 5)
+  ca-handoff rounds [N]                                    Show or set it (default 10)
 
 Mailbox
   ca-handoff send --to codex|antigravity "message"

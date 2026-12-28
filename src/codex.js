@@ -2,6 +2,7 @@
 // interface the Codex app itself uses, so the thread shows up in the Codex app under
 // the project of the task's folder. Falls back to `codex exec` for a Codex CLI
 // without app-server.
+import { queueDesktop } from './desktop-queue.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { codexBin } from './paths.js';
@@ -134,7 +135,20 @@ async function runCodexAppServer(task) {
     const common = { cwd, sandbox, approvalPolicy: 'never', config, developerInstructions: instructions(task), ...(model ? { model } : {}) };
     let session, project;
     if (threadId) {
-      session = await server.request('thread/resume', { ...common, threadId, excludeTurns: true });
+      try {
+        session = await server.request('thread/resume', { ...common, threadId, excludeTurns: true });
+      } catch (err) {
+        if (!opts.native || !/already has an active writer/i.test(err.message)) throw err;
+        // Reads on this connection can contain other messages from the same thread.
+        server.events?.end();
+        server.events = null;
+        try {
+          return await queueDesktop(server, task);
+        } catch (error) {
+          // No replay on an ambiguous submission. Do not report unrelated server stderr as a turn failure.
+          return h.updateTask(taskId, { status: 'failed', error: 'Desktop queue: ' + error.message });
+        }
+      }
     } else {
       // Put the thread in the Codex app project of the task's folder (the original
       // folder for isolated tasks, whose worktree lives elsewhere).
@@ -191,9 +205,7 @@ async function runCodexAppServer(task) {
   if (turn.status === 'completed' && !(failure && !result)) {
     h.updateTask(taskId, { status: 'done', result: (result || '(Codex finished without a final message.)') + changes, meta: { steps } });
   } else {
-    const err = opts.native && /active writer/i.test(turn.error?.message || failure)
-      ? 'Codex thread already has an active writer. Release the thread in the owning client before retrying. No new thread was created.'
-      : turn.error?.message || failure || `the Codex turn ended as ${turn.status}`;
+    const err = turn.error?.message || failure || `the Codex turn ended as ${turn.status}`;
     h.updateTask(taskId, {
       status: 'failed',
       result: (result || '') + changes || null,
