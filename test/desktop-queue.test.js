@@ -49,3 +49,15 @@ test('no resend when a user removes a queued message',async()=>{
   await assert.rejects(f.run(),/No automatic resend/);
   assert.equal(f.calls.filter(x=>x==='thread/queue/add').length,1);
 });
+
+test('transient interruption from a second reader does not fail a live turn',async()=>{
+  const pages = [[{...turn,status:'interrupted'}],[turn]];
+  const f=fixture({'thread/turns/list':()=>({data:pages.shift()})});
+  assert.equal((await f.run()).result,'answer');
+  assert.equal(f.calls.filter(x=>x==='thread/queue/add').length,1);
+});
+test('persistent interruptions terminate without replay or partial replies',async()=>{
+  const f=fixture({'thread/turns/list':()=>({data:[{...turn,status:'interrupted'}]})});
+  await assert.rejects(f.run(),/still interrupted/);
+  assert.equal(f.calls.filter(x=>x==='thread/queue/add').length,1);
+});

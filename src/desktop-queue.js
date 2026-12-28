@@ -4,12 +4,16 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { cancelRequested } from './runner.js';
 import { hub } from './hub.js';
 
-export function matchReply(turns, marker) {
+export function matchReply(turns, marker, pending = false) {
   for (const turn of turns) {
     const items = turn.items || [];
     const index = items.findIndex(i => i.type === 'userMessage' && i.content?.some(c =>
       c.type === 'text' && c.text?.startsWith(marker)));
     if (index < 0) continue;
+    // A separate app-server reconstructs the owner's unfinished last turn as
+    // interrupted. Never expose a partial answer or resend the message.
+    if (pending && turn === turns[0] && turn.status === 'interrupted')
+      return { id: turn.id, provisional: true, count: items.length };
     if (turn.status === 'inProgress') return { id: turn.id };
     if (turn.status !== 'completed') throw Error('Desktop turn ended: ' + turn.status);
     const after = items.slice(index + 1);
@@ -33,7 +37,7 @@ export async function queueDesktop(server, task, h = hub(), cancelled = cancelRe
   if (!entry?.id) throw Error('Queue receipt missing. Check the desktop before retrying.');
   h.updateTask(id,{external_id:threadId,meta:{desktop_queue:entry.id}});
   h.recordActivity(id,0,'Sent to the existing Codex desktop queue');
-  let started = false, missing = 0;
+  let started = false, missing = 0, previous, unchanged = 0;
   const deadline = Date.now() + 30 * 60_000;
   while (Date.now() < deadline) {
     if (cancelled(id)) {
@@ -46,7 +50,11 @@ export async function queueDesktop(server, task, h = hub(), cancelled = cancelRe
       throw Error('Already delivered. Stop the turn in Codex if needed. The bridge stopped waiting.');
     }
     const {data} = await server.request('thread/turns/list',{threadId,limit:6,itemsView:'full',deferImages:true});
-    const match = matchReply(data,marker);
+    const match = matchReply(data,marker,true);
+    const signature = match?.provisional ? match.id + ':' + match.count : null;
+    unchanged = signature && previous === signature ? unchanged + 1 : 0;
+    previous = signature;
+    if (unchanged >= 36) throw Error('Desktop turn still interrupted after 3 minutes without updates. No automatic resend.');
     if (match?.answer) return h.updateTask(id,{status:'done',result:match.answer,meta:{turn_id:match.id,steps:1}});
     if (match && !started) {
       started = true;
