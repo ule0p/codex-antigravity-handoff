@@ -75,7 +75,7 @@ export async function delegate(opts) {
   if (!AGENTS.includes(to)) throw new Error(`"to" must be one of: ${AGENTS.join(', ')}`);
   if (opts.from === to) throw new Error(`${to} cannot hand a task to itself.`);
   if (!opts.prompt?.trim()) throw new Error('prompt is empty');
-  if (to === 'antigravity' && opts.backend && opts.backend !== 'cli' && opts.backend !== 'auto') {
+  if (to === 'antigravity' && opts.backend && opts.backend !== 'cli' && opts.backend !== 'auto' && !(opts.native && opts.backend === 'desktop')) {
     throw new Error('This conversation used the legacy desktop backend. Start a new Antigravity CLI task to continue.');
   }
   if (to === 'antigravity' && !agyInstalled()) throw new Error(notInstalledMessage());
@@ -101,7 +101,9 @@ export async function delegate(opts) {
   const choice = getChoice(to);
   const model = opts.model && opts.model !== 'default' ? opts.model : (opts.model === 'default' ? null : choice?.model);
   const effort = opts.effort && opts.effort !== 'default' ? opts.effort : (opts.effort === 'default' ? null : choice?.effort);
-  validate(to, { model, effort });
+  // A saved Codex session belongs to its owner. The CLI's new-thread catalog can
+  // be older or narrower. The app-server checks the actual settings on resume.
+  if (!(opts.native && to === 'codex')) validate(to, { model, effort });
   const isolated = Boolean(opts.isolate || opts.worktree ||
     (process.env.DUET_REVIEW_EDITS === '1' && opts.from === 'antigravity' && to === 'codex' && opts.allow_edits));
   if (opts.native && isolated) throw Error('Review mode requires a new isolated task for edits.');
@@ -183,9 +185,8 @@ export async function followUp({ from, taskId, prompt, allow_edits, model, effor
     model: model ?? (!prev.options.native && inheritModel ? prev.options.model || prev.meta.model || 'default' : undefined),
     effort: effort ?? (!prev.options.native && inheritModel ? prev.options.effort || prev.meta.effort || 'default' : undefined),
     session_id: open.external_id,
-    // Resume on the backend that created this conversation.
-    // (Antigravity tasks from before the app backend all ran with the agy CLI.)
-    ...(open.meta.backend || open.to_agent === 'antigravity' ? { backend: open.meta.backend || 'cli' } : {}),
+    // Native sessions recheck the actual store on every follow-up.
+    backend: open.meta.backend,
     parent_id: prev.id,
     ...(wt ? { worktree: wt } : {}), // a redo continues in the same worktree
     round,
@@ -264,7 +265,7 @@ export function whereShown(task) {
     return null;
   }
   if (m.backend === 'app') return `the Antigravity app${m.ag_project ? `, project "${m.ag_project.name}"` : ''}`;
-  if (task.options?.store === 'antigravity') return 'Antigravity desktop store (via agy)';
+  if (task.options?.store === 'antigravity') return m.backend === 'desktop' ? 'Antigravity App (agentapi)' : 'Antigravity desktop store';
   if (m.backend === 'cli') return 'the Antigravity CLI (agy)';
   return null;
 }
@@ -287,6 +288,7 @@ export function describe(task, { full = true } = {}) {
     `Title: ${task.title}`,
     `Access: ${task.options.allow_edits ? 'may edit files' : 'read-only'}`,
   ];
+  if (task.meta.backend === 'desktop' || (process.platform === 'win32' && task.options.store === 'antigravity')) lines[2] = 'Access: Antigravity desktop permissions. ' + (task.options.allow_edits ? 'Edits requested.' : 'Read-only requested in message.');
   if (task.meta.desktop_queue) {
     lines[2] = 'Access: existing desktop permissions. ' + (task.options.allow_edits ? 'Edits requested.' : 'Read-only requested in message.');
     lines.push('Desktop queue: ' + task.meta.desktop_queue);

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { paths, codexBin, programArgs } from './paths.js';
+import { desktopOnline } from './desktop-ag.js';
 import { hub } from './hub.js';
 import { readCodexConfig } from './codex-config.js';
 import { agyBin, agyInstalled, agyVersion, AGY_INSTALL } from './agy.js';
@@ -46,6 +47,7 @@ export async function statusReport({ me } = {}) {
     `  ${mark(ag.cliVersion)}CLI (agy): ${ag.cliVersion ? `${ag.cliVersion} (${agyBin()})` : ag.cliInstalled ? `found at ${agyBin()} but did not run` : `not installed. Install: ${AGY_INSTALL} — then run \`agy\` once to sign in`}`,
     `  ${mark(ag.pluginInstalled)}duet plugin in ${paths.agPluginDir}`,
     `     Model for tasks: ${describeChoice('antigravity')}`,
+    '  Desktop inbox: ' + (desktopOnline(h) ? 'online' : 'offline'),
     'Hub',
     `  Tasks open for Codex: ${h.countOpen('codex')}, for Antigravity: ${h.countOpen('antigravity')}`,
     `  Round limit: ${maxRounds()} rounds per conversation, then the agents stop and ask you (duet rounds <N> to change)`,

@@ -1,5 +1,6 @@
 // Run and resume Google Antigravity tasks through its official headless CLI.
 import { inspectSession } from './native.js';
+import { sendDesktop } from './desktop-ag.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -66,6 +67,7 @@ export async function runAgyTask(taskId) {
   const task = hub().getTask(taskId);
   if (!task) throw new Error(`No task ${taskId}`);
   if (!agyInstalled()) throw new Error(notInstalledMessage());
+  if (process.platform === 'win32' && task.options.native && task.options.store === 'antigravity') return sendDesktop(task);
   return runAgyCliTask(task);
 }
 

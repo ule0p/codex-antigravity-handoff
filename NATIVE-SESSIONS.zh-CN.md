@@ -10,6 +10,11 @@
 
 已运行的客户端如看不到 session_info，先重载各自的 duet MCP 服务，或在保存工作后重启客户端。重载只需在安装或更新后进行。
 
+## 检查插件
+在 Antigravity 的已安装插件中查看 Codex Antigravity Handoff。Automations 下的 Duet desktop inbox 随插件运行，使用当前 Windows 账号权限，仅处理来自本地桥接的桌面任务。关闭插件即可停用。不额外授予自动审批权限。对话内容留在本机的桥接任务记录和双方历史里，模型处理仍由原客户端发送至对应服务。
+
+请在 Antigravity 中要求调用 bridge_status，检查 Desktop inbox 是否为 online，再用 codex_models 查看本机目录和模型是否一致。Windows 版自动发现商店版 Codex，旧版 CLI 的新任务模型清单不再用于拦截已有 Codex 线程。原生恢复时仍会核验会话设置。
+
 ## 从 Antigravity 桌面验证
 
 通过插件 Codex Antigravity Handoff 的 duet_bridge 服务，先调用 session_info，再调用 ask_codex 并用 task_wait 等待。下面的文字可以直接发给 Antigravity，将 <UUID> 替换为已打开的 Codex 原生线程 ID。
@@ -23,11 +28,11 @@
 - session_info({session_id}) 只读检查对方的本地记录，返回原工作目录、存储位置、模型和推理档位。查询不发送消息。
 - ask_antigravity({session_id, prompt}) 和 ask_codex({session_id, prompt}) 根据原生 ID 创建桥接任务。无需指定模型、推理档位和工作区。多工作区会话需传入原工作区之一作为 cwd。
 - task_wait({task_id}) 用桥接任务编号查询结果。task_followup({task_id, prompt}) 继续同一会话。默认十轮（首次任务和后续追问合计），按原桥接规则处理。
-- 默认只读。按 ID 恢复不支持同时创建隔离工作树。需要隔离编辑时另行使用普通新任务。受委派任务无法再递归派工。
+- 默认请求只读。桌面消息沿用目标客户端权限，只读要求通过消息传达。按 ID 恢复不支持同时创建隔离工作树。需要隔离编辑时另行使用普通新任务。受委派任务无法再递归派工。
 
 ## 边界与维护
 
-本机按需只读检查 Codex state_5.sqlite 和 Antigravity 的 SQLite 会话元数据。对话写入交给原生客户端。Antigravity 桌面存储由 CLI 的 --app_data_dir=antigravity 选择。该参数和内部元数据格式可能随版本变化。模型采用最近一次生成保存的带档位标识，未发送过的界面下拉选择不保证生效。不识别的模型、工作目录不符、重复存储、忙碌或缺失记录均停止处理。Codex 使用 thread/resume 并在 turn/start 前核验 ID、模型和推理档位。
+本机按需只读检查 Codex state_5.sqlite 和 Antigravity 的 SQLite 会话元数据。对话写入交给原生客户端。Windows 上插件随桌面端运行 Duet desktop inbox。它用官方 agentapi send-message --as-user 投递以 [duet task …] 标明来源的消息，按标记匹配回复。桌面组件离线时停止投递，不会从另一个 CLI 进程写入桌面会话。CLI 原生会话仍走 agy。内部元数据格式可能随版本变化。模型采用最近一次生成保存的带档位标识，未发送过的界面下拉选择不保证生效。不识别的模型、工作目录不符、重复存储、忙碌或缺失记录均停止处理。Codex 使用 thread/resume 并在 turn/start 前核验 ID、模型和推理档位。
 
 遇到 active writer 时通过 thread/queue/add 投递，原窗口保留写入权，队列里的消息沿用原客户端权限。只读要求通过消息文字传达，桌面模式不另建只读沙箱。桥接按任务标记匹配回复，最多等待 30 分钟。队列尚未消费时可以取消自己的排队消息，开始执行后请在原窗口停止或纠正。超时后先检查队列，避免重复发送。Google 资格检查仅在明确未发送消息、零轮次零用量且发生 EOF 时最多重试两次。其他失败先检查原会话是否已收到消息。
 

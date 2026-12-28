@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import manifest from '../package.json' with { type: 'json' };
-import { paths, ensureDir, nodeBin, which, CLI_PATH } from './paths.js';
+import { paths, ensureDir, nodeBin, which, CLI_PATH, codexBin, PROJECT_ROOT } from './paths.js';
 import { loadState, saveState } from './state.js';
 import { writeManagedServers } from './codex-config.js';
 
@@ -22,6 +22,8 @@ function runtimeEnv() {
   if (process.platform === 'win32') {
     const git = process.env.DUET_GIT_BIN || which('git');
     if (git) env.DUET_GIT_BIN = git;
+    const app = codexBin();
+    if (path.isAbsolute(app) && !process.env.DUET_CODEX_BIN) env.DUET_CODEX_DESKTOP_HINT = app;
   }
   for (const key of ['DUET_CODEX_BIN', 'DUET_AGY_BIN', 'DUET_CODEX_MODEL', 'DUET_CODEX_BACKEND']) {
     if (process.env[key]) env[key] = process.env[key];
@@ -90,7 +92,7 @@ You are connected to OpenAI Codex, another coding agent on this machine, through
 - \`read_inbox\` shows notes Codex left for you; \`send_message\` leaves one for Codex.
 `;
 
-const NATIVE_RULE = '用户提供已有会话 ID 时，把原生 UUID 作为 session_id 传给对方的 ask 工具。省略 cwd、model、effort 和 isolate，沿用原工作区及上次模型和思考强度。选模型的规则仅用于新会话。后续使用 task_followup。Codex 被占用时桥接自动投递到原桌面队列，沿用桌面权限，等待结果，不重复发送。用户在原窗口的纠正优先。失败时报告原因，不要新开会话替代。';
+const NATIVE_RULE = '原生桌面会话沿用客户端权限，只读要求通过消息明确传达。Antigravity 桌面消息通过 Duet desktop inbox 发送。用户提供已有会话 ID 时，把原生 UUID 作为 session_id 传给对方的 ask 工具。省略 cwd、model、effort 和 isolate，沿用原工作区及上次模型和思考强度。选模型的规则仅用于新会话。后续使用 task_followup。Codex 被占用时桥接自动投递到原桌面队列，沿用桌面权限，等待结果，不重复发送。用户在原窗口的纠正优先。失败时报告原因，不要新开会话替代。';
 const CODEX_RULE = `## duet: Antigravity bridge
 
 You are connected to Google Antigravity, another coding agent on this machine, through the duet MCP tools.
@@ -297,6 +299,13 @@ function renderAntigravity(state, log) {
   if (Object.keys(mcpServers).length) fs.writeFileSync(path.join(tmp, 'mcp_config.json'), JSON.stringify({ mcpServers }, null, 2) + '\n');
 
   if (state.bridge.antigravity) {
+    if (process.platform === 'win32') {
+      writeFileAtomic(path.join(tmp,'sidecars','desktop-inbox','sidecar.json'), JSON.stringify({
+        display_name:'Duet desktop inbox', description:'Deliver tagged duet messages to existing local conversations via agentapi.',
+        command:nodeBin(), args:[path.join(PROJECT_ROOT,'src','sidecar.js'),'--delivery-v1'],
+        env:{HANDOFF_HOME:paths.duetHome}, restart_policy:'always',
+      }, null, 2));
+    }
     let rule = (reviewEdits ? REVIEW_RULE : BRIDGE_RULE) + '\n\n' + NATIVE_RULE;
     if (state.bridge.codexModelPerTask) {
       rule += '\n\n每个新任务缺少模型或档位时先调用 codex_models，列出本机可用的组合。等用户选好两项后再用 ask_codex 派工。明确说“用默认”也算一次选择。同一个任务用 task_followup 返工，沿用上一轮选择，除非用户指定调整。';

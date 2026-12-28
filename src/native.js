@@ -13,7 +13,7 @@ function one(file, sql, ...params) {
 
 // agy 1.6.4 gen_metadata.data: field 3 (request) -> 28 (selected model slug).
 // Do not search the blob for model names: it also contains the whole catalog.
-function bytes(buf, field) {
+export function bytes(buf, field) {
   let i = 0;
   function uint() {
     let n = 0;
