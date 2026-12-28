@@ -22,6 +22,7 @@ export function workDir(task) {
     return wt.cwd;
   }
   if (task.cwd && fs.existsSync(task.cwd)) return task.cwd;
+  if (task.options?.native) throw Error('Native workspace no longer exists.');
   return ensureDir(path.join(jobDir(task.id), 'work'));
 }
 

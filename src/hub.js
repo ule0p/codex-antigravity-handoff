@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   updated_at  TEXT NOT NULL,
   finished_at TEXT
 );
+CREATE UNIQUE INDEX IF NOT EXISTS native_writer ON tasks(to_agent, json_extract(options, '$.session_id'))
+  WHERE status IN ('queued','running') AND json_extract(options, '$.native') = 1;
 CREATE INDEX IF NOT EXISTS tasks_to ON tasks(to_agent, status);
 CREATE TABLE IF NOT EXISTS messages (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,

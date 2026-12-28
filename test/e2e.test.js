@@ -368,9 +368,13 @@ test('MCP: each side gets ask_<other>, read-only by default, plus the mailbox', 
   const cx = await mcpClient('codex');
   try {
     const names = (await ag.listTools()).tools.map((t) => t.name).sort();
-    assert.deepEqual(names, ['ask_codex', 'bridge_status', 'codex_models', 'read_inbox', 'send_message', 'set_codex_model', 'task_apply', 'task_cancel', 'task_discard', 'task_followup', 'task_list', 'task_wait']);
+    assert.deepEqual(names, ['ask_codex', 'bridge_status', 'codex_models', 'read_inbox', 'send_message', 'session_info', 'set_codex_model', 'task_apply', 'task_cancel', 'task_discard', 'task_followup', 'task_list', 'task_wait']);
     const cxAsk = (await cx.listTools()).tools.find((t) => t.name === 'ask_antigravity');
     assert.ok(cxAsk.inputSchema.properties.allow_edits);
+    assert.ok(cxAsk.inputSchema.properties.session_id);
+    const invalid = await cx.callTool({ name: 'ask_antigravity', arguments: { session_id: '00000000-0000-4000-8000-000000000000', prompt: 'test', model: 'default' } });
+    assert.ok(invalid.isError);
+    assert.match(textOf(invalid), /original model/);
     assert.equal((await ag.listTools()).tools.find((t) => t.name === 'task_wait').annotations.readOnlyHint, true);
 
     const first = await ag.callTool({ name: 'ask_codex', arguments: { prompt: 'Review src/', cwd: WORK } });

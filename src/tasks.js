@@ -1,4 +1,5 @@
 // Delegation logic shared by the MCP server and the CLI.
+import { inspectSession } from './native.js';
 import path from 'node:path';
 import { hub, AGENTS, TERMINAL } from './hub.js';
 import { startRunner, refreshRunnerTask, cancelRunnerTask, cancelRequested, jobDir } from './runner.js';
@@ -79,12 +80,31 @@ export async function delegate(opts) {
   }
   if (to === 'antigravity' && !agyInstalled()) throw new Error(notInstalledMessage());
   // An explicit model/effort wins; otherwise use what the user chose for this side.
+  if (opts.native) {
+    if (opts.model || opts.effort || opts.isolate || opts.worktree) throw Error('Existing sessions use their original model, effort and workspace.');
+    const source = inspectSession(to, opts.session_id, opts.cwd);
+    opts = { ...opts, ...source };
+    const previous = h.db.prepare("SELECT id FROM tasks WHERE to_agent=? AND json_extract(options,'$.session_id')=? AND status IN ('queued','running') LIMIT 1").get(to, source.session_id);
+    if (previous && !TERMINAL.has(refresh(h.getTask(previous.id)).status)) throw Error('Session already in use by ' + previous.id);
+    if (!opts.parent_id) {
+      const last = h.db.prepare("SELECT id FROM tasks WHERE to_agent=? AND external_id=? AND status='done' ORDER BY created_at DESC LIMIT 1").get(to, source.session_id);
+      if (last) {
+        const prior = h.getTask(last.id);
+        if (prior.meta.worktree) throw Error('Isolated task: use task_followup on ' + last.id);
+        if (roundOf(prior) >= roundLimitOf(prior)) throw Error(roundLimitReached(prior, roundOf(prior), roundLimitOf(prior)) + ' Use task_followup on ' + last.id);
+        opts.parent_id = prior.id;
+        opts.round = roundOf(prior) + 1;
+        opts.extra_rounds = prior.meta.extra_rounds;
+      }
+    }
+  }
   const choice = getChoice(to);
   const model = opts.model && opts.model !== 'default' ? opts.model : (opts.model === 'default' ? null : choice?.model);
   const effort = opts.effort && opts.effort !== 'default' ? opts.effort : (opts.effort === 'default' ? null : choice?.effort);
   validate(to, { model, effort });
   const isolated = Boolean(opts.isolate || opts.worktree ||
     (process.env.DUET_REVIEW_EDITS === '1' && opts.from === 'antigravity' && to === 'codex' && opts.allow_edits));
+  if (opts.native && isolated) throw Error('Review mode requires a new isolated task for edits.');
   if (isolated && !opts.cwd && !opts.worktree) throw new Error('isolate needs cwd (a folder inside a git repository).');
   if (h.countOpen(to) >= MAX_OPEN_PER_AGENT) {
     throw new Error(`${to} already has ${MAX_OPEN_PER_AGENT} open duet tasks. Wait for one to finish (task_list) or cancel one.`);
@@ -100,6 +120,7 @@ export async function delegate(opts) {
       ...(isolated ? { isolate: true } : {}),
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
+      ...(opts.native ? { native: true, store: opts.store } : {}),
       ...(opts.session_id ? { session_id: opts.session_id } : {}),
       ...(opts.backend ? { backend: opts.backend } : {}),
     },
@@ -133,6 +154,7 @@ export async function delegate(opts) {
  */
 export async function followUp({ from, taskId, prompt, allow_edits, model, effort, user_approval }) {
   const prev = hub().getTask(taskId);
+  if (prev?.options.native && prev.from_agent !== from && from !== 'user') throw Error('Follow up from the original sender.');
   if (!prev) throw new Error(`No task ${taskId}`);
   const open = refresh(prev);
   if (!TERMINAL.has(open.status)) throw new Error(`Task ${taskId} is still ${open.status}; wait for it before following up.`);
@@ -157,8 +179,9 @@ export async function followUp({ from, taskId, prompt, allow_edits, model, effor
     cwd: prev.cwd,
     title: `Follow-up: ${prev.title}`.slice(0, 80),
     allow_edits: allow_edits ?? prev.options.allow_edits,
-    model: model ?? (inheritModel ? prev.options.model || prev.meta.model || 'default' : undefined),
-    effort: effort ?? (inheritModel ? prev.options.effort || prev.meta.effort || 'default' : undefined),
+    native: Boolean(prev.options.native),
+    model: model ?? (!prev.options.native && inheritModel ? prev.options.model || prev.meta.model || 'default' : undefined),
+    effort: effort ?? (!prev.options.native && inheritModel ? prev.options.effort || prev.meta.effort || 'default' : undefined),
     session_id: open.external_id,
     // Resume on the backend that created this conversation.
     // (Antigravity tasks from before the app backend all ran with the agy CLI.)
@@ -241,6 +264,7 @@ export function whereShown(task) {
     return null;
   }
   if (m.backend === 'app') return `the Antigravity app${m.ag_project ? `, project "${m.ag_project.name}"` : ''}`;
+  if (task.options?.store === 'antigravity') return 'Antigravity desktop store (via agy)';
   if (m.backend === 'cli') return 'the Antigravity CLI (agy)';
   return null;
 }

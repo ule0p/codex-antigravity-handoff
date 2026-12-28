@@ -44,7 +44,7 @@ export function bridgeAntigravityDef(reviewEdits = false, modelPerTask = false) 
     command: nodeBin(),
     args: [...NODE_ARGS, CLI_PATH, 'mcp', '--as', 'antigravity'],
     ...(reviewEdits || modelPerTask ? { tools: {
-      ask_codex: { eager: true }, task_wait: { eager: true },
+      ask_codex: { eager: true }, session_info: { eager: true }, task_wait: { eager: true },
       task_followup: { eager: true }, task_apply: { eager: true },
       ...(modelPerTask ? { codex_models: { eager: true } } : {}),
     } } : {}),
@@ -90,6 +90,7 @@ You are connected to OpenAI Codex, another coding agent on this machine, through
 - \`read_inbox\` shows notes Codex left for you; \`send_message\` leaves one for Codex.
 `;
 
+const NATIVE_RULE = '用户提供已有会话 ID 时，把原生 UUID 作为 session_id 传给对方的 ask 工具。省略 cwd、model、effort 和 isolate，沿用原工作区及上次模型和思考强度。选模型的规则仅用于新会话。后续使用 task_followup。占用或失败时报告原因，不要新开会话替代。';
 const CODEX_RULE = `## duet: Antigravity bridge
 
 You are connected to Google Antigravity, another coding agent on this machine, through the duet MCP tools.
@@ -219,7 +220,7 @@ function renderCodex(state, log) {
     .map((r) => ({ ...r, text: readIfExists(r.src)?.trim() }))
     .filter((r) => r.text);
   const parts = [
-    ...(state.bridge.codex ? [CODEX_RULE] : []),
+    ...(state.bridge.codex ? [CODEX_RULE + '\n\n' + NATIVE_RULE] : []),
     ...syncedRules.map((r) => `<!-- synced from ${r.src} -->\n${r.text}`),
   ];
   const base = cur === null ? '' : stripMdBlock(cur);
@@ -296,7 +297,7 @@ function renderAntigravity(state, log) {
   if (Object.keys(mcpServers).length) fs.writeFileSync(path.join(tmp, 'mcp_config.json'), JSON.stringify({ mcpServers }, null, 2) + '\n');
 
   if (state.bridge.antigravity) {
-    let rule = reviewEdits ? REVIEW_RULE : BRIDGE_RULE;
+    let rule = (reviewEdits ? REVIEW_RULE : BRIDGE_RULE) + '\n\n' + NATIVE_RULE;
     if (state.bridge.codexModelPerTask) {
       rule += '\n\n每个新任务缺少模型或档位时先调用 codex_models，列出本机可用的组合。等用户选好两项后再用 ask_codex 派工。明确说“用默认”也算一次选择。同一个任务用 task_followup 返工，沿用上一轮选择，除非用户指定调整。';
     }

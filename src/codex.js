@@ -56,11 +56,12 @@ export async function runCodexTask(taskId) {
   const task = hub().getTask(taskId);
   if (!task) throw new Error(`No task ${taskId}`);
   const backend = task.options.backend || process.env.DUET_CODEX_BACKEND || 'app-server';
+  if (task.options.native && backend === 'exec') throw Error('Native resume requires app-server.');
   if (backend === 'exec') return runCodexExec(task);
   try {
     return await runCodexAppServer(task);
   } catch (e) {
-    if (!e.duetFallback) throw e;
+    if (task.options.native || !e.duetFallback) throw e;
     hub().updateTask(taskId, { meta: { app_server_error: e.message } });
     return runCodexExec(task);
   }
@@ -129,6 +130,7 @@ async function runCodexAppServer(task) {
   let stopped;
   try {
     const config = bridgeInstalled() ? { mcp_servers: { duet: { enabled: false } } } : {};
+    if (opts.native) config.model_reasoning_effort = opts.effort;
     const common = { cwd, sandbox, approvalPolicy: 'never', config, developerInstructions: instructions(task), ...(model ? { model } : {}) };
     let session, project;
     if (threadId) {
@@ -141,6 +143,10 @@ async function runCodexAppServer(task) {
       threadId = session.thread.id;
     }
     const sessionModel = session.model || session.thread?.model;
+    if (opts.native && (session.thread?.id !== opts.session_id || sessionModel !== opts.model ||
+        (session.reasoningEffort || session.thread?.reasoningEffort) !== opts.effort)) {
+      throw Error('Native thread or settings changed. Stopped before turn/start.');
+    }
     const effort = opts.effort || session.reasoningEffort || session.thread?.reasoningEffort;
     h.updateTask(taskId, { external_id: threadId, meta: {
       ...(project !== undefined ? { codex_project: project } : {}),
@@ -185,7 +191,9 @@ async function runCodexAppServer(task) {
   if (turn.status === 'completed' && !(failure && !result)) {
     h.updateTask(taskId, { status: 'done', result: (result || '(Codex finished without a final message.)') + changes, meta: { steps } });
   } else {
-    const err = turn.error?.message || failure || `the Codex turn ended as ${turn.status}`;
+    const err = opts.native && /active writer/i.test(turn.error?.message || failure)
+      ? 'Codex thread already has an active writer. Release the thread in the owning client before retrying. No new thread was created.'
+      : turn.error?.message || failure || `the Codex turn ended as ${turn.status}`;
     h.updateTask(taskId, {
       status: 'failed',
       result: (result || '') + changes || null,

@@ -1,4 +1,5 @@
 // Run and resume Google Antigravity tasks through its official headless CLI.
+import { inspectSession } from './native.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -47,8 +48,9 @@ export function buildAgyArgs(task) {
   const opts = task.options || {};
   const prompt = opts.session_id ? task.prompt : frame(task);
   const args = ['-p', prompt, '--output-format', 'stream-json', '--mode', opts.allow_edits ? 'auto' : 'plan'];
+  if (opts.native && opts.store === 'antigravity') args.push('--app_data_dir=antigravity');
   if (opts.model) args.push('--model', opts.model);
-  if (opts.effort) args.push('--effort', opts.effort);
+  if (opts.effort && !opts.native) args.push('--effort', opts.effort);
   if (opts.session_id) args.push('--conversation', opts.session_id);
   return args;
 }
@@ -67,17 +69,30 @@ export async function runAgyTask(taskId) {
   return runAgyCliTask(task);
 }
 
-async function runAgyCliTask(task) {
+// Retry only a pre-flight failure with explicit proof that no turn was sent.
+export function retryEligibility(result, started, attempt) {
+  return attempt < 2 && !started && result?.status === 'ERROR' &&
+    result.conversation_id === '' && result.num_turns === 0 &&
+    result.usage?.total_tokens === 0 && /^Eligibility check failed: .*: (?:unexpected )?EOF$/.test(result.error);
+}
+
+async function runAgyCliTask(task, attempt = 0) {
   const h = hub();
   const taskId = task.id;
   const dir = jobDir(taskId);
   let final = null;
   let streamed = '';
   let steps = 0;
+  let wrongId = false;
   let haveId = Boolean(task.external_id);
   const tracker = beginChanges(task);
 
-  if (cancelledBeforeStart(taskId)) return;
+  if (cancelledBeforeStart(taskId) || h.getTask(taskId).status === 'cancelled') return;
+  if (task.options.native) {
+    const info = inspectSession('antigravity', task.options.session_id, task.cwd);
+    if (info.store !== task.options.store || info.model !== task.options.model)
+      throw Error('Session changed before delivery. Inspect again.');
+  }
   const { code, stderr, spawnError, stopped } = await runJsonl(agyBin(), buildAgyArgs(task), {
     taskId,
     cwd: workDir(task),
@@ -87,6 +102,7 @@ async function runAgyCliTask(task) {
     onEvent: (ev) => {
       const body = payload(ev);
       const id = ev.conversation_id || body.conversation_id;
+      if (id && task.options.native && id !== task.options.session_id) wrongId = true;
       if (id && !haveId) { haveId = true; h.updateTask(taskId, { external_id: id }); }
       if (kindOf(ev) === 'result') { final = body; return; }
       if (kindOf(ev) === 'step_update') {
@@ -101,11 +117,17 @@ async function runAgyCliTask(task) {
   });
 
   if (stopped || h.getTask(taskId).status === 'cancelled') return;
+  if (task.options.native && retryEligibility(final, haveId || steps || streamed || wrongId, attempt)) {
+    h.recordActivity(taskId, 0, 'Retrying Google eligibility check before message delivery');
+    await new Promise(resolve => setTimeout(resolve, 1500 * (attempt + 1)));
+    return runAgyCliTask(task, attempt + 1);
+  }
   // Headless mode soft-denies actions its policy does not allow and notes them on stderr.
   const denied = (final?.denied_actions || []).map((a) => a.display_name || a.action).filter(Boolean);
   const notices = [...denied, ...stderr.split('\n').filter((l) => /denied|not allowed|permission/i.test(l))].slice(-10).join('\n');
   const response = (final?.response || streamed).trim();
   const blocked = !final?.response?.trim() && Boolean(notices);
+  if (task.options.native && (wrongId || (code === 0 && !haveId))) throw Error('Native ID could not be verified. Inspect session before retrying.');
   const ok = code === 0 && !spawnError && !blocked && (final ? final.status === 'SUCCESS' : Boolean(response));
   const changes = finishChanges(task, tracker);
   if (ok) {
@@ -116,7 +138,7 @@ async function runAgyCliTask(task) {
     });
   } else {
     const err = spawnError ? `Could not start agy (${agyBin()}): ${spawnError}` : final?.error || (blocked ? `Antigravity could not complete the task under its current permissions: ${notices}` : `Antigravity returned no successful final result (status ${final?.status || 'missing'}).`);
-    const authHint = /auth/i.test(stderr + (final?.error || '')) ? '\n\nRun `agy` once in a terminal to sign in.' : '';
+    const authHint = /not logged in|unauthenticated|sign.in required/i.test(stderr + (final?.error || '')) ? '\n\nRun `agy` once in a terminal to sign in.' : '';
     h.updateTask(taskId, {
       status: 'failed',
       result: (response || '') + changes || null,

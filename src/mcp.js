@@ -6,6 +6,7 @@ import { z } from 'zod';
 import manifest from '../package.json' with { type: 'json' };
 import { hub, AGENTS, TERMINAL } from './hub.js';
 import { delegate, followUp, waitFor, cancel, refresh, describe, progressSummary, otherAgent, applyTask, discardTask, maxRounds, MAX_WAIT_SECONDS } from './tasks.js';
+import { inspectSession } from './native.js';
 import { statusReport } from './status.js';
 import { getChoice, setChoice, formatOptions, describeChoice, perTaskCodexModel } from './models.js';
 
@@ -22,7 +23,8 @@ function instructions(me, modelPerTask) {
   return `Codex Antigravity Handoff connects you (${pretty[me]}) with ${pretty[peer]}, another coding agent on this machine.
 - ${askTool(peer)}: whenever the user mentions ${pretty[peer]} ("let ${pretty[peer]} ...", "ask ${pretty[peer]}", "让 ${pretty[peer]}…", "交给 ${pretty[peer]}"), hand it the task with this tool. It works in the background in the folder you give, read-only unless you pass allow_edits. Returns a task_id at once; then call task_wait for the result. Do not drive ${pretty[peer]}'s CLI or app yourself.
 - task_followup: continue the same ${pretty[peer]} session (it keeps its context), e.g. to discuss or challenge its answer over several rounds.
-- Models: ${modelInstructions}
+- For an existing native UUID use session_id in ${askTool(peer)}. Omit model, effort, isolate and cwd. Keep the original workspace and settings. A busy session must be released by its owner. Never silently start a new thread.
+- Models for NEW sessions only: ${modelInstructions}
 - Review loops ("let ${pretty[peer]} write it, you review"): call ${askTool(peer)} with isolate: true. ${pretty[peer]} works in a separate git worktree and the result includes the diff. Review it; if it is not good, task_followup with what to change (same worktree, same session); when it is good, task_apply brings it into the project; task_discard drops it.
 - Round limit: one conversation with ${pretty[peer]} (a task and its follow-ups) may have ${maxRounds()} rounds. Then duet refuses further task_followup: stop, tell the user where things stand and ask whether to keep going. Only if the user says so, call task_followup with user_approval set to their words. Never start a new task to get around the limit.
 - task_wait / task_list / task_cancel: follow tasks you handed over. When a wait returns a new activity, relay it and the elapsed time before waiting again.
@@ -68,10 +70,17 @@ export function buildServer(me) {
   const server = new McpServer({ name: manifest.name, version: manifest.version }, { instructions: instructions(me, modelPerTask) });
   const readOnly = { readOnlyHint: true, openWorldHint: false };
 
+  server.registerTool('session_info', {
+    description: 'Check a local peer session UUID, workspace and model without starting a turn.',
+    inputSchema: { session_id: z.string().uuid(), cwd: z.string().optional() },
+    annotations: readOnly,
+  }, safe(async (a) => text(JSON.stringify(inspectSession(peer, a.session_id, a.cwd)))));
+
   server.registerTool(askTool(peer), {
     title: `Ask ${pretty[peer]} to do something`,
     description: `Use whenever the user wants ${pretty[peer]} involved (让 ${pretty[peer]}…, 交给 ${pretty[peer]}, 问问 ${pretty[peer]}): reviews, second opinions, parallel work. Starts the task in ${pretty[peer]} in the background, in its own session, and returns a task_id right away. Then call task_wait for the result, and task_followup to keep discussing in the same session. ${peer === 'codex' ? 'The Codex app-server returns a thread ID.' : 'The Antigravity CLI returns a conversation ID.'}`,
     inputSchema: {
+      session_id: z.string().uuid().optional().describe('Existing native UUID. Inherit workspace, model and effort. No overrides or isolation.'),
       prompt: z.string().describe(`Full instructions for ${pretty[peer]}. It cannot see your conversation, so include the context it needs.`),
       cwd: z.string().optional().describe(`Absolute path of the project folder to work in. Strongly recommended: the session is placed in the ${pretty[peer]} app's project for this folder (created if missing).`),
       allow_edits: allowEdits(peer),
@@ -82,6 +91,10 @@ export function buildServer(me) {
       wait_seconds: z.number().int().min(0).max(MAX_WAIT_SECONDS).optional().describe('Wait this long for the result before returning (default 0).'),
     },
   }, safe(async (a, extra) => {
+    if (a.session_id) {
+      const task = await delegate({ ...a, from: me, to: peer, native: true });
+      return afterWait(a.wait_seconds ? await waitWithProgress(task.id, a.wait_seconds, extra) : task, a.wait_seconds);
+    }
     if (modelPerTask && (!a.model?.trim() || !a.effort?.trim())) {
       return text(`NOT STARTED. Ask the user for the missing choice for this task and wait for their reply. Pass their model and effort directly to ask_codex.\n\n${formatOptions(peer)}`);
     }
